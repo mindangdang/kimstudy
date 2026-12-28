@@ -85,38 +85,6 @@ SELECTORS: dict[str, list[Selector]] = {
         ("css", "a[href*='/tutee/list']"),
     ],
     "login_button": _text_candidates("로그인/회원가입", "로그인"),
-    "filter_button": [
-        *_text_candidates("필터 설정", "필터", "검색 조건", "조건 설정"),
-        ("xpath", '//*[@id="__next"]/div/div/div[2]/div[2]/div[3]/div/div[2]/div[1]/div[1]/div/div[4]/button[1]'),
-    ],
-    "filter_reset": [
-        *_text_candidates("초기화", "조건 초기화"),
-        ("xpath", '//*[@id="__next"]/div/div/div[2]/div[2]/div[3]/div/div[2]/div[2]/div[2]/div/div[2]/div[2]/div/div/div/button[1]'),
-    ],
-    "method_section": [
-        *_text_candidates("과외방식", "수업방식", "과외 방식", "수업 방식"),
-        ("xpath", '//*[@id="__next"]/div/div/div[2]/div[2]/div[3]/div/div[2]/div[2]/div[2]/div/div[2]/div[1]/div[2]/div/div[3]/button'),
-    ],
-    # --method 값에 따라 실행 시 문구 후보를 앞에 붙인다.
-    "method_option": [
-        ("xpath", '//*[@id="__next"]/div/div/div[2]/div[2]/div[3]/div/div[2]/div[2]/div[2]/div/div[2]/div/div[2]/div/div'),
-    ],
-    "select_finish": [
-        *_text_candidates("선택 완료", "선택완료"),
-        ("xpath", '//*[@id="__next"]/div/div/div[2]/div[2]/div[3]/div/div[2]/div[2]/div[2]/div/div[2]/div/div[3]/div[2]/div/div/button[2]'),
-    ],
-    "filter_finish": [
-        *_text_candidates("적용하기", "적용", "완료"),
-        ("xpath", '//*[@id="__next"]/div/div/div[2]/div[2]/div[3]/div/div[2]/div[2]/div[2]/div/div[2]/div[2]/div/div/div/button[2]'),
-    ],
-    "sort_recent": _text_candidates("최근 접속 순", "최근 접속순", "최근접속순"),
-    "sort_button": [
-        *_text_candidates("정렬 기준"),
-        ("xpath", '//*[@id="__next"]/div/div/div[2]/div[2]/div[3]/div/div[2]/div/div[1]/div/div[4]/button[12]'),
-    ],
-    "sort_recent_legacy": [
-        ("xpath", '//*[@id="__next"]/div/div/div[2]/div[2]/div[3]/div/div[2]/div[2]/div[2]/div/div[2]/div/div[2]/div/div'),
-    ],
     "next_page": [
         ("css", "button[aria-label*='다음'], a[aria-label*='다음']"),
         *_text_candidates("다음"),
@@ -192,7 +160,6 @@ class Config:
     max_pages: int = 20
     delay_seconds: float = 10.0
     timeout_seconds: float = 30.0
-    method: str = "화상과외만"
     subject: str = "수학"
     profile_dir: Path = SCRIPT_DIR / ".chrome-profile"
     log_dir: Path = SCRIPT_DIR / "logs"
@@ -203,7 +170,8 @@ class Config:
     chrome_binary: Path | None = None
     ignore_certificate_errors: bool = False
     block_images: bool = False
-    skip_filters: bool = False
+    infinite: bool = False
+    cycle_delay_seconds: float = 60.0
     assume_yes: bool = False
     max_consecutive_failures: int = 3
 
@@ -284,10 +252,10 @@ def append_sent_record(path: Path, fingerprint: str, status: str) -> None:
         handle.write(json.dumps(record, ensure_ascii=False) + "\n")
 
 
-def _positive_int(value: str) -> int:
+def _non_negative_int(value: str) -> int:
     number = int(value)
-    if number < 1:
-        raise argparse.ArgumentTypeError("1 이상이어야 합니다")
+    if number < 0:
+        raise argparse.ArgumentTypeError("0 이상이어야 합니다 (0 = 무제한)")
     return number
 
 
@@ -302,17 +270,21 @@ def parse_args(argv: Sequence[str] | None = None) -> Config:
     parser = argparse.ArgumentParser(
         description="김과외 학생 목록에서 저장된 지원서를 제안합니다 (기본: 실제 전송)."
     )
-    parser.add_argument("--max-sends", type=_positive_int, default=20,
-                        help="이번 실행에서 보낼 최대 건수 (기본 20)")
-    parser.add_argument("--max-pages", type=_positive_int, default=20,
-                        help="탐색할 최대 페이지 수 (기본 20)")
+    parser.add_argument("--max-sends", type=_non_negative_int, default=20,
+                        help="이번 실행에서 보낼 최대 건수 (기본 20, 0 = 무제한)")
+    parser.add_argument("--max-pages", type=_non_negative_int, default=20,
+                        help="한 바퀴에서 탐색할 최대 페이지 수 (기본 20, 0 = 무제한)")
+    parser.add_argument("--infinite", action="store_true",
+                        help="무한 반복: 건수·페이지 제한 없이 마지막 페이지에서 "
+                             "첫 페이지로 돌아가 계속 제안 (Ctrl+C로 중단)")
+    parser.add_argument("--cycle-delay-seconds", type=_non_negative_float,
+                        default=60.0,
+                        help="무한 반복에서 한 바퀴를 마친 뒤 쉬는 시간(초) (기본 60)")
     parser.add_argument("--delay-seconds", type=_non_negative_float, default=10.0,
                         help="전송 사이 대기 시간(초) (기본 10)")
-    parser.add_argument("--method", default="화상과외만",
-                        help="과외방식 필터 문구 (기본: 화상과외만, 예: 대면과외만)")
     parser.add_argument("--subject", default="수학",
                         help="제안 팝업에서 선택할 과목 문구 (기본: 수학). "
-                             "과목 필터는 사이트 설정을 그대로 유지한다")
+                             "필터는 사이트 설정을 그대로 유지한다")
     parser.add_argument("--profile-dir", type=Path,
                         default=SCRIPT_DIR / ".chrome-profile",
                         help="로그인 세션을 유지할 Chrome 프로필 디렉터리")
@@ -328,16 +300,16 @@ def parse_args(argv: Sequence[str] | None = None) -> Config:
                         help="인증서 오류 무시 (프록시 환경 점검용, 평소에는 끄기)")
     parser.add_argument("--block-images", action="store_true",
                         help="이미지를 불러오지 않음 (느린 네트워크에서 가속)")
-    parser.add_argument("--skip-filters", action="store_true",
-                        help="필터 설정을 건너뜀 (프로필에 이미 설정된 경우)")
     parser.add_argument("--yes", action="store_true",
                         help="실제 전송 확인 프롬프트를 건너뜀")
     args = parser.parse_args(argv)
+    if args.infinite:
+        args.max_sends = 0
+        args.max_pages = 0
     return Config(
         max_sends=args.max_sends,
         max_pages=args.max_pages,
         delay_seconds=args.delay_seconds,
-        method=args.method,
         subject=args.subject,
         profile_dir=args.profile_dir,
         headless=args.headless,
@@ -346,7 +318,8 @@ def parse_args(argv: Sequence[str] | None = None) -> Config:
         chrome_binary=args.chrome_binary,
         ignore_certificate_errors=args.ignore_certificate_errors,
         block_images=args.block_images,
-        skip_filters=args.skip_filters,
+        infinite=args.infinite,
+        cycle_delay_seconds=args.cycle_delay_seconds,
         assume_yes=args.yes,
     )
 
@@ -579,16 +552,6 @@ class KimstudyTutoring:
             print("아직 로그인 상태가 아닙니다. 다시 확인해 주세요.")
         raise SystemExit("로그인을 확인하지 못해 중단합니다.")
 
-    def _click_filter_section(self, description: str,
-                              candidates: list[Selector]) -> None:
-        """현재 화면은 과목·과외방식 버튼이 목록 왼쪽에 바로 있지만,
-        구조가 바뀌어 '필터 설정' 안에 들어간 경우도 버틴다."""
-        element = self.try_wait_for(candidates, timeout=5)
-        if element is None:
-            self.click("필터 설정", SELECTORS["filter_button"])
-            element = self.wait_for(description, candidates)
-        self.click_element(element)
-
     def _element_checked(self, element: Any) -> bool:
         """요소 자신과 부모의 속성, 내부 체크박스로 선택 상태를 본다."""
         candidates = [element]
@@ -619,39 +582,13 @@ class KimstudyTutoring:
                 continue
         return False
 
-    def apply_search_filters(self) -> None:
+    def open_student_list(self) -> None:
+        """학생 목록으로 이동한다. 필터·정렬은 사이트가 최신 설정을
+        유지하므로 코드가 건드리지 않는다."""
         self.click("과외 학생 찾기 메뉴", SELECTORS["student_list_menu"])
         time.sleep(1)
-        if self.config.skip_filters:
-            self.logger.info("필터 설정 건너뜀 (--skip-filters)")
-        else:
-            # 현재 과외방식 선택지는 '전체 / 대면과외만 / 화상과외만'.
-            self._click_filter_section("과외방식", SELECTORS["method_section"])
-            method_candidates = (
-                _text_candidates(self.config.method, "화상과외만", "화상과외")
-                + SELECTORS["method_option"]
-            )
-            self.click(f"과외방식 '{self.config.method}'", method_candidates)
-            self.click_optional("과외방식 선택 완료",
-                                SELECTORS["select_finish"], timeout=2)
-
-            # 과목 필터는 사이트가 최신 설정을 유지하므로 건드리지 않는다.
-            # (수학만 체크된 상태는 사이트에서 직접 맞춰 둔다.)
-        self._apply_recent_sort()
         self.list_url = self.driver.current_url
-
-    def _apply_recent_sort(self) -> None:
-        # 현재 화면: '정렬 기준' 팝업에서 '최근 접속 순' 선택.
-        if self.click_optional("정렬 기준", SELECTORS["sort_button"]):
-            if self.click_optional("최근 접속 순", SELECTORS["sort_recent"]):
-                time.sleep(1)
-                return
-            if self.click_optional(
-                "최근 접속 순(레거시)", SELECTORS["sort_recent_legacy"]
-            ):
-                time.sleep(1)
-                return
-        self.logger.warning("최근 접속 순 정렬을 적용하지 못했습니다. 현재 정렬로 진행합니다.")
+        self.logger.info("학생 목록 진입 (필터·정렬은 사이트 설정 그대로)")
 
     # -- 학생 목록 ----------------------------------------------------
 
@@ -759,6 +696,16 @@ class KimstudyTutoring:
             time.sleep(1)
         except self._exceptions.WebDriverException:
             pass
+
+    def _restart_from_first_page(self) -> None:
+        url = self.list_url or BASE_URL + "tutee/list"
+        url = re.sub(r"([?&]page=)\d+", r"\g<1>1", url)
+        try:
+            self.driver.get(url)
+            time.sleep(1)
+            self.list_url = self.driver.current_url
+        except self._exceptions.WebDriverException:
+            self.recover_to_list()
 
     # -- 제안 전송 ----------------------------------------------------
 
@@ -878,7 +825,11 @@ class KimstudyTutoring:
         page = 1
         consecutive_failures = 0
 
-        while sent < self.config.max_sends and page <= self.config.max_pages:
+        unlimited_sends = self.config.max_sends <= 0
+        unlimited_pages = self.config.max_pages <= 0
+        while (unlimited_sends or sent < self.config.max_sends) and (
+            unlimited_pages or page <= self.config.max_pages
+        ):
             cards = self.find_cards()
             signature = self._page_signature(cards)
             target: tuple[Any, str] | None = None
@@ -897,9 +848,23 @@ class KimstudyTutoring:
                 self.logger.info(
                     "%d페이지에 새로 제안할 학생이 없습니다.", page
                 )
-                if not self.go_to_next_page(signature):
+                if self.go_to_next_page(signature):
+                    page += 1
+                    continue
+                if not (unlimited_sends or unlimited_pages):
                     break
-                page += 1
+                # 무한 반복: 한 바퀴를 마쳤으면 쉬었다가 첫 페이지부터.
+                # 이미 보낸 학생은 기록으로 걸러지고, 실패/건너뛴 학생은
+                # 다음 바퀴에서 다시 시도할 수 있게 시도 기록만 비운다.
+                self.logger.info(
+                    "마지막 페이지까지 확인했습니다. %.0f초 쉬고 "
+                    "첫 페이지부터 다시 시작합니다 (지금까지 %d건 전송).",
+                    self.config.cycle_delay_seconds, sent,
+                )
+                time.sleep(self.config.cycle_delay_seconds)
+                self.attempted_fingerprints.clear()
+                self._restart_from_first_page()
+                page = 1
                 continue
 
             card, fingerprint = target
@@ -941,12 +906,16 @@ class KimstudyTutoring:
                         self.config.sent_log_path, fingerprint, "sent"
                     )
                     self.sent_fingerprints.add(fingerprint)
-                    self.logger.info("전송 완료: %d/%d건", sent + 1,
-                                     self.config.max_sends)
+                    if unlimited_sends:
+                        self.logger.info("전송 완료: 총 %d건", sent + 1)
+                    else:
+                        self.logger.info("전송 완료: %d/%d건", sent + 1,
+                                         self.config.max_sends)
                 sent += 1
                 self._return_to_list()
 
-            if sent < self.config.max_sends and self.config.delay_seconds:
+            if (unlimited_sends or sent < self.config.max_sends) \
+                    and self.config.delay_seconds:
                 time.sleep(self.config.delay_seconds)
 
         self.logger.info("종료: 총 %d건 %s", sent,
@@ -956,7 +925,7 @@ class KimstudyTutoring:
     def check_site(self) -> bool:
         """로그인·전송 없이 현재 사이트 공개 흐름만 점검한다.
 
-        홈페이지 → 과외 학생 찾기 → 과외방식 필터 → 정렬 →
+        홈페이지 → 과외 학생 찾기 →
         학생 카드 → 첫 카드 상세에서 '과외 제안하기' 버튼 존재까지
         확인하고, 제안 버튼은 누르지 않는다."""
         steps: list[tuple[str, bool, str]] = []
@@ -974,12 +943,11 @@ class KimstudyTutoring:
             return False
 
         try:
-            self.apply_search_filters()
+            self.open_student_list()
         except Exception as error:
-            record("필터·정렬 적용", False, str(error))
+            record("학생 목록 진입", False, str(error))
             return False
-        record("필터·정렬 적용 "
-               f"({self.config.method} / 최근 접속 순, 과목 필터는 사이트 설정 유지)",
+        record("학생 목록 진입 (필터·정렬은 사이트 설정 그대로)",
                True, self.driver.current_url)
 
         try:
@@ -1038,8 +1006,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     logger = logging.getLogger("kimstudy")
 
     if not config.check_site and not config.dry_run and not config.assume_yes:
+        limit = ("무제한으로 (Ctrl+C로 중단)" if config.max_sends <= 0
+                 else f"최대 {config.max_sends}건까지")
         answer = input(
-            f"최대 {config.max_sends}건까지 실제 과외 제안을 전송합니다. "
+            f"{limit} 실제 과외 제안을 전송합니다. "
             "계속하려면 '전송'을 입력하세요: "
         ).strip()
         if answer != "전송":
@@ -1052,7 +1022,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if config.check_site:
             return 0 if automation.check_site() else 1
         automation.ensure_logged_in()
-        automation.apply_search_filters()
+        automation.open_student_list()
         automation.run()
     except KeyboardInterrupt:
         logger.info("사용자가 중단했습니다.")
