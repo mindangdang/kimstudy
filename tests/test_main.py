@@ -85,5 +85,37 @@ class SelectorsTest(unittest.TestCase):
         self.assertNotIn("/Users/", source)
 
 
+class SafePaymentTest(unittest.TestCase):
+    def test_safe_payment_cards_are_skipped(self):
+        self.assertTrue(main.requests_safe_payment("고2 수학 안전결제 요청"))
+        self.assertTrue(main.requests_safe_payment("중3 수학 안심결제 희망"))
+        self.assertTrue(main.is_skipped_card("고1 수학 안심결제"))
+        self.assertFalse(main.requests_safe_payment("고1 수학 화상 희망"))
+        self.assertFalse(main.is_skipped_card("고1 수학 화상 희망"))
+
+
+class CheckedAttrsTest(unittest.TestCase):
+    def test_checked_signals(self):
+        self.assertTrue(main.attrs_indicate_checked({"aria-checked": "true"}))
+        self.assertTrue(main.attrs_indicate_checked({"aria-pressed": "true"}))
+        self.assertTrue(main.attrs_indicate_checked({"checked": ""}))
+        self.assertTrue(main.attrs_indicate_checked({"data-state": "checked"}))
+        self.assertTrue(
+            main.attrs_indicate_checked({"class": "chip selected"})
+        )
+
+    def test_unchecked_signals(self):
+        self.assertFalse(main.attrs_indicate_checked({}))
+        self.assertFalse(
+            main.attrs_indicate_checked({"aria-checked": "false"})
+        )
+        self.assertFalse(
+            main.attrs_indicate_checked({"class": "chip border-gray-200"})
+        )
+        self.assertFalse(
+            main.attrs_indicate_checked({"data-state": "unchecked"})
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
