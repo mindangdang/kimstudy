@@ -56,12 +56,21 @@ class ParseArgsTest(unittest.TestCase):
         config = main.parse_args([])
         self.assertFalse(config.dry_run)
         self.assertEqual(config.max_sends, 20)
-        self.assertEqual(config.method, "화상과외만")
+        self.assertFalse(config.infinite)
         self.assertEqual(config.subject, "수학")
 
     def test_check_site_is_parsed(self):
         self.assertTrue(main.parse_args(["--check-site"]).check_site)
         self.assertFalse(main.parse_args([]).check_site)
+
+    def test_infinite_loop_is_parsed(self):
+        config = main.parse_args(["--infinite"])
+        self.assertTrue(config.infinite)
+        self.assertEqual(config.max_sends, 0)
+        self.assertEqual(config.max_pages, 0)
+        self.assertEqual(
+            main.parse_args(["--max-sends", "0"]).max_sends, 0
+        )
 
     def test_dry_run_and_limits_are_parsed(self):
         config = main.parse_args(["--dry-run", "--max-sends", "1", "--yes"])
