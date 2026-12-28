@@ -1,0 +1,5 @@
+.chrome-profile/
+logs/
+sent_log.jsonl
+__pycache__/
+.venv/
