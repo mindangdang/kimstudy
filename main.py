@@ -606,7 +606,7 @@ class KimstudyTutoring:
         일정 수 이상 모일 때까지 폴링한다."""
         deadline = time.monotonic() + self.config.timeout_seconds
         best: list[Any] = []
-        stable_polls = 0
+        last_growth = time.monotonic()
         while True:
             for kind, value in CARD_SELECTORS:
                 try:
@@ -630,14 +630,12 @@ class KimstudyTutoring:
                         student_cards.append(element)
                 if len(student_cards) > len(best):
                     best = student_cards
-                    stable_polls = 0
-                elif student_cards and len(student_cards) == len(best):
-                    stable_polls += 1
+                    last_growth = time.monotonic()
                 if len(student_cards) >= 10:
                     return student_cards
             # 카드가 10개 미만인 페이지에서도 개수가 안정되면 바로 쓴다.
             # (예전에는 상한 시간까지 기다려서 매번 수십 초씩 늦었다.)
-            if best and stable_polls >= 3:
+            if best and time.monotonic() - last_growth >= 1.2:
                 return best
             if time.monotonic() >= deadline:
                 if best:
