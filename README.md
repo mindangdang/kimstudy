@@ -50,7 +50,7 @@ python main.py --max-sends 20 --delay-seconds 3
 시작하며, 중단하려면 `Ctrl+C`를 누르세요.
 
 ```bash
-python main.py --infinite --delay-seconds 3
+python main.py --infinite --background --delay-seconds 3
 ```
 
 ## 옵션
@@ -69,6 +69,7 @@ python main.py --infinite --delay-seconds 3
 | `--infinite` | 꺼짐 | 무한 반복 (건수·페이지 제한 없음) |
 | `--cycle-delay-seconds` | 60 | 무한 반복에서 한 바퀴 뒤 쉬는 시간(초) |
 | `--headless` | 꺼짐 | 창 없이 실행 (로그인 세션이 이미 있을 때만) |
+| `--background` | 꺼짐 | 창 없이 백그라운드 실행, 다른 화면을 뺏지 않음 (로그인 세션 필요) |
 | `--yes` | 꺼짐 | 실제 전송 확인 프롬프트 건너뜀 |
 | `--profile-dir` | `.chrome-profile` | 로그인 세션 프로필 위치 |
 

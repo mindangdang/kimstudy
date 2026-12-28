@@ -109,7 +109,7 @@ SELECTORS: dict[str, list[Selector]] = {
     ),
     "find_application": [
         *_text_candidates("내 지원서", "저장된 지원서", "지원서 불러오기", "지원서 찾기",
-                          "내 제안서", "저장된 제안서", "제안서 불러오기", "지원서"),
+                          "내 제안서", "저장된 제안서", "제안서 불러오기", "불러오기", "지원서"),
         ("xpath", '//*[@id="__next"]/div/div/div[2]/div[2]/div[3]/div/div[2]/div/div[2]/div[3]/div[1]/button'),
     ],
     "application_bookmark": [
@@ -294,6 +294,9 @@ def parse_args(argv: Sequence[str] | None = None) -> Config:
     parser.add_argument("--profile-dir", type=Path,
                         default=SCRIPT_DIR / ".chrome-profile",
                         help="로그인 세션을 유지할 Chrome 프로필 디렉터리")
+    parser.add_argument("--background", action="store_true",
+                        help="창 없이 백그라운드 실행 (다른 화면을 뺏지 않음, "
+                             "로그인 세션이 이미 있을 때만)")
     parser.add_argument("--headless", action="store_true",
                         help="브라우저 창 없이 실행 (로그인 세션이 이미 있을 때만)")
     parser.add_argument("--dry-run", action="store_true",
@@ -318,7 +321,7 @@ def parse_args(argv: Sequence[str] | None = None) -> Config:
         delay_seconds=args.delay_seconds,
         subject=args.subject,
         profile_dir=args.profile_dir,
-        headless=args.headless,
+        headless=args.headless or args.background,
         dry_run=args.dry_run,
         check_site=args.check_site,
         chrome_binary=args.chrome_binary,
@@ -766,13 +769,33 @@ class KimstudyTutoring:
             self.logger.info("[dry-run] 전송 버튼 직전에서 멈춥니다.")
             return
 
+        if self._proposal_text_length() == 0 and self.try_wait_for(
+            [("css", "textarea")], timeout=1
+        ) is not None:
+            self._save_diagnostics("제안서 본문 비어 있음")
+            raise SelectorNotFoundError(
+                "제안서 본문이 비어 있어 보내지 않았습니다. "
+                "'그대로 불러오기'가 본문을 채우는지 확인하세요."
+            )
         self.click("전송 버튼", SELECTORS["send_button"])
-        try:
-            self.click("전송 확인", SELECTORS["okay_button"], timeout=15)
-        except SelectorNotFoundError as error:
-            raise UncertainSendError(
-                "전송 버튼은 눌렀지만 완료 확인 버튼을 찾지 못했습니다."
-            ) from error
+        self._confirm_sent()
+
+    def _confirm_sent(self) -> None:
+        """전송 완료를 확인한다. 확인 모달이 있으면 누르고, 모달 없이
+        목록 등으로 이동했으면 그것으로 완료로 본다."""
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            okay = self.try_wait_for(SELECTORS["okay_button"], timeout=1)
+            if okay is not None:
+                self.click_element(okay)
+                return
+            if self.try_wait_for(SELECTORS["send_button"], timeout=0.5) is None:
+                self.logger.info("전송 후 화면이 바뀌어 완료로 판단합니다.")
+                return
+            time.sleep(0.3)
+        raise UncertainSendError(
+            "전송 버튼은 눌렀지만 완료 확인을 하지 못했습니다."
+        )
 
     def _try_recent_application(self) -> bool:
         """'최근 보낸 제안서 그대로 불러오기' 옵션이 있으면 우선 선택한다.
@@ -785,15 +808,32 @@ class KimstudyTutoring:
         if element is None:
             return False
         self.click_element(element)
-        time.sleep(0.5)
-        if self.try_wait_for(SELECTORS["send_button"], timeout=2) is not None:
-            self.logger.info("최근 보낸 제안서를 그대로 불러왔습니다.")
-            return True
+        # 폼 본문(textarea)이 실제로 채워졌는지 확인한다. 비어 있으면
+        # '보내기'를 눌러도 검증에 걸려 전송되지 않는다.
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline:
+            if self._proposal_text_length() > 0:
+                self.logger.info("최근 보낸 제안서를 그대로 불러왔습니다.")
+                return True
+            time.sleep(0.3)
         self.logger.info(
-            "최근 제안서 옵션을 눌렀지만 전송 화면이 아니어서 "
+            "최근 제안서를 눌렀지만 본문이 비어 있어 "
             "저장된 지원서 흐름으로 진행합니다."
         )
         return False
+
+    def _proposal_text_length(self) -> int:
+        try:
+            areas = self.driver.find_elements(self._by["css"], "textarea")
+        except self._exceptions.WebDriverException:
+            return 0
+        lengths = []
+        for area in areas:
+            try:
+                lengths.append(len(area.get_attribute("value") or ""))
+            except self._exceptions.WebDriverException:
+                continue
+        return max(lengths, default=0)
 
     def _reject_safe_payment_request(self) -> None:
         """상세 화면에 안전결제 요청/동의 문구가 있으면 이 학생을 건너뛴다.
