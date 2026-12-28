@@ -46,6 +46,19 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 # 이미 제안했거나 상담 중인 학생 카드에 붙는 상태 문구.
 SKIP_STATUS_TEXTS = ("제안함", "나와 상담중", "상담중", "제안 완료", "제안완료")
 
+# 안전결제(사이트 표기는 안심결제)를 요청하는 학생은 제외한다.
+SAFE_PAYMENT_TEXTS = ("안전결제", "안심결제")
+# 상세 화면에서 안전결제 요청/동의가 드러나는 문구. 일반 안내 배너와
+# 구분하기 위해 요청·희망·동의가 붙은 형태만 본다.
+SAFE_PAYMENT_REQUEST_TEXTS = tuple(
+    f"{term} {suffix}"
+    for term in SAFE_PAYMENT_TEXTS
+    for suffix in ("요청", "희망", "동의", "필수")
+)
+
+# 수학만 진행한다. 과목 필터에서 체크가 켜져 있으면 해제할 과목.
+EXCLUDE_SUBJECTS = ("과학",)
+
 Selector = tuple[str, str]  # ("xpath" | "css", value)
 
 
@@ -173,6 +186,10 @@ class SelectorNotFoundError(RuntimeError):
     """어떤 후보 셀렉터로도 요소를 찾지 못했을 때."""
 
 
+class SkipStudentError(RuntimeError):
+    """이 학생은 제안 대상이 아니라 건너뛴다 (실패로 세지 않음)."""
+
+
 class UncertainSendError(RuntimeError):
     """전송 버튼은 눌렀지만 완료 확인을 못 했을 때. 중복 방지를 위해
     전송된 것으로 간주하고 기록한다."""
@@ -202,6 +219,37 @@ class Config:
 
 def normalize_text(text: str) -> str:
     return re.sub(r"\s+", " ", text or "").strip()
+
+
+def requests_safe_payment(text: str) -> bool:
+    """카드 문구에 안전결제/안심결제가 있으면 True."""
+    normalized = normalize_text(text)
+    return any(term in normalized for term in SAFE_PAYMENT_TEXTS)
+
+
+def is_skipped_card(card_text: str) -> bool:
+    """제안 대상에서 제외할 카드인지 (제안함/상담중/안전결제 요청)."""
+    return is_already_proposed(card_text) or requests_safe_payment(card_text)
+
+
+CHECKED_CLASS_TOKENS = {"active", "selected", "checked", "on",
+                        "is-active", "is-selected"}
+CHECKED_STATE_VALUES = {"checked", "active", "selected", "true", "on"}
+
+
+def attrs_indicate_checked(attrs: dict) -> bool:
+    """요소 속성만으로 체크/선택 상태인지 판정한다."""
+    if attrs.get("aria-checked") == "true":
+        return True
+    if attrs.get("aria-pressed") == "true":
+        return True
+    if attrs.get("checked") is not None:
+        return True
+    for key in ("data-state", "data-checked", "data-selected"):
+        if (attrs.get(key) or "").lower() in CHECKED_STATE_VALUES:
+            return True
+    class_tokens = set((attrs.get("class") or "").split())
+    return bool(class_tokens & CHECKED_CLASS_TOKENS)
 
 
 def is_already_proposed(card_text: str) -> bool:
@@ -549,6 +597,67 @@ class KimstudyTutoring:
             element = self.wait_for(description, candidates)
         self.click_element(element)
 
+    def _element_checked(self, element: Any) -> bool:
+        """요소 자신과 부모의 속성, 내부 체크박스로 선택 상태를 본다."""
+        candidates = [element]
+        try:
+            parents = element.find_elements(
+                self._by["xpath"], "./ancestor::*[position()<=2]"
+            )
+            candidates.extend(parents[-2:])
+        except self._exceptions.WebDriverException:
+            pass
+        for candidate in candidates:
+            try:
+                attrs = {
+                    name: candidate.get_attribute(name)
+                    for name in ("aria-checked", "aria-pressed", "checked",
+                                 "data-state", "data-checked",
+                                 "data-selected", "class")
+                }
+                if attrs_indicate_checked(attrs):
+                    return True
+                inputs = candidate.find_elements(
+                    self._by["css"],
+                    "input[type='checkbox'], input[type='radio']",
+                )
+                if any(box.is_selected() for box in inputs):
+                    return True
+            except self._exceptions.WebDriverException:
+                continue
+        return False
+
+    def _subject_option(self, subject: str) -> Any:
+        candidates = _text_candidates(subject)
+        if subject == self.config.subject:
+            candidates = candidates + SELECTORS["subject_option"]
+        return self.try_wait_for(candidates, timeout=5)
+
+    def _ensure_subject_checked(self, subject: str) -> None:
+        element = self._subject_option(subject)
+        if element is None:
+            self._save_diagnostics(f"과목 '{subject}'")
+            raise SelectorNotFoundError(
+                f"과목 '{subject}' 선택지를 찾지 못했습니다."
+            )
+        if self._element_checked(element):
+            self.logger.info("과목 '%s' 이미 체크되어 있어 클릭하지 않습니다.",
+                             subject)
+            return
+        self.click_element(element)
+        self.logger.info("과목 '%s' 체크했습니다.", subject)
+
+    def _ensure_subject_unchecked(self, subject: str) -> None:
+        element = self._subject_option(subject)
+        if element is None:
+            self.logger.info("과목 '%s' 선택지가 없어 건너뜁니다.", subject)
+            return
+        if self._element_checked(element):
+            self.click_element(element)
+            self.logger.info("과목 '%s' 체크를 해제했습니다.", subject)
+        else:
+            self.logger.info("과목 '%s' 체크되어 있지 않습니다.", subject)
+
     def apply_search_filters(self) -> None:
         self.click("과외 학생 찾기 메뉴", SELECTORS["student_list_menu"])
         time.sleep(1)
@@ -566,11 +675,12 @@ class KimstudyTutoring:
                                 SELECTORS["select_finish"], timeout=2)
 
             self._click_filter_section("과목", SELECTORS["subject_section"])
-            subject_candidates = (
-                _text_candidates(self.config.subject)
-                + SELECTORS["subject_option"]
-            )
-            self.click(f"과목 '{self.config.subject}'", subject_candidates)
+            # 수학만 진행한다. 이미 체크돼 있으면 클릭하면 해제되므로
+            # 상태를 보고 클릭하고, 과학은 체크돼 있으면 해제한다.
+            self._ensure_subject_checked(self.config.subject)
+            for excluded in EXCLUDE_SUBJECTS:
+                if excluded != self.config.subject:
+                    self._ensure_subject_unchecked(excluded)
             # 과목 팝업 하단 버튼은 '초기화'와 '선택 완료'.
             self.click("과목 선택 완료", SELECTORS["select_finish"])
             time.sleep(1)
@@ -703,6 +813,7 @@ class KimstudyTutoring:
         """학생 상세 화면에서 저장된 지원서를 실제로 전송한다.
         전송 확인까지 끝나면 정상 반환하고, 전송 버튼을 누른 뒤
         확인이 안 되면 UncertainSendError를 던진다."""
+        self._reject_safe_payment_request()
         self.click("과외 제안하기", SELECTORS["request_tutoring"])
         time.sleep(0.5)
         self._select_detail_subjects()
@@ -745,20 +856,54 @@ class KimstudyTutoring:
         )
         return False
 
+    def _reject_safe_payment_request(self) -> None:
+        """상세 화면에 안전결제 요청/동의 문구가 있으면 이 학생을 건너뛴다.
+        안전결제 동의는 하지 않는다."""
+        try:
+            body_text = self.driver.find_element(
+                self._by["css"], "body"
+            ).text or ""
+        except self._exceptions.WebDriverException:
+            return
+        normalized = normalize_text(body_text)
+        if any(phrase in normalized
+               for phrase in SAFE_PAYMENT_REQUEST_TEXTS):
+            raise SkipStudentError(
+                "안전결제(안심결제) 요청 학생이라 제외합니다."
+            )
+
     def _select_detail_subjects(self) -> None:
-        # 상세 과목 버튼이 있는 경우에만 전부 선택한다. 버튼이 없으면
-        # find_elements가 빈 리스트를 주므로 예외 처리로 구분하지 않는다.
-        count = len(
-            self.driver.find_elements(self._by["css"], DETAIL_SUBJECT_CSS)
+        # 제안 팝업에서도 수학만 선택한다. 과목명이 버튼에 안 보이면
+        # 기존처럼 전부 선택한다. 버튼이 없으면 find_elements가 빈
+        # 리스트를 주므로 예외 처리로 구분하지 않는다.
+        buttons = self.driver.find_elements(
+            self._by["css"], DETAIL_SUBJECT_CSS
         )
+        count = len(buttons)
         if count == 0:
             return
-        for index in range(count):
+        texts = []
+        for button in buttons:
+            try:
+                texts.append(button.text or "")
+            except self._exceptions.WebDriverException:
+                texts.append("")
+        indices = [index for index, text in enumerate(texts)
+                   if self.config.subject in text]
+        if not indices:
+            self.logger.info(
+                "제안 팝업 과목 버튼에 '%s' 표기가 없어 전부 선택합니다.",
+                self.config.subject,
+            )
+            indices = list(range(count))
+        for index in indices:
             buttons = self.driver.find_elements(
                 self._by["css"], DETAIL_SUBJECT_CSS
             )
             if index >= len(buttons):
                 break
+            if self._element_checked(buttons[index]):
+                continue
             try:
                 self.click_element(buttons[index])
             except self._exceptions.WebDriverException as error:
@@ -790,7 +935,7 @@ class KimstudyTutoring:
                     continue
                 if fingerprint in self.attempted_fingerprints:
                     continue
-                if is_already_proposed(text):
+                if is_skipped_card(text):
                     continue
                 target = (card, fingerprint)
                 break
@@ -810,6 +955,10 @@ class KimstudyTutoring:
                 self.click_element(card)
                 time.sleep(1)
                 self.send_proposal()
+            except SkipStudentError as error:
+                self.logger.info("학생 건너뜀: %s", error)
+                self._return_to_list()
+                continue
             except UncertainSendError as error:
                 # 중복 전송 방지를 위해 보낸 것으로 기록하고 센다.
                 self.logger.warning("%s (전송된 것으로 기록)", error)
@@ -889,7 +1038,7 @@ class KimstudyTutoring:
         seen: set[str] = set()
         for card in cards:
             fingerprint, text = self._card_info(card)
-            if fingerprint in seen or is_already_proposed(text):
+            if fingerprint in seen or is_skipped_card(text):
                 continue
             seen.add(fingerprint)
             eligible.append(card)
