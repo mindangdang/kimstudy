@@ -56,8 +56,6 @@ SAFE_PAYMENT_REQUEST_TEXTS = tuple(
     for suffix in ("요청", "희망", "동의", "필수")
 )
 
-# 수학만 진행한다. 과목 필터에서 체크가 켜져 있으면 해제할 과목.
-EXCLUDE_SUBJECTS = ("과학",)
 
 Selector = tuple[str, str]  # ("xpath" | "css", value)
 
@@ -102,13 +100,6 @@ SELECTORS: dict[str, list[Selector]] = {
     # --method 값에 따라 실행 시 문구 후보를 앞에 붙인다.
     "method_option": [
         ("xpath", '//*[@id="__next"]/div/div/div[2]/div[2]/div[3]/div/div[2]/div[2]/div[2]/div/div[2]/div/div[2]/div/div'),
-    ],
-    "subject_section": [
-        *_text_candidates("과목"),
-        ("xpath", '//*[@id="__next"]/div/div/div[2]/div[2]/div[3]/div/div[2]/div[2]/div[2]/div/div[2]/div[1]/div[2]/div/div[1]/button'),
-    ],
-    "subject_option": [
-        ("xpath", '//*[@id="__next"]/div/div/div[2]/div[2]/div[3]/div/div[2]/div[2]/div[2]/div/div[2]/div/div[2]/div/div[2]/div/div[1]/div/div'),
     ],
     "select_finish": [
         *_text_candidates("선택 완료", "선택완료"),
@@ -320,7 +311,8 @@ def parse_args(argv: Sequence[str] | None = None) -> Config:
     parser.add_argument("--method", default="화상과외만",
                         help="과외방식 필터 문구 (기본: 화상과외만, 예: 대면과외만)")
     parser.add_argument("--subject", default="수학",
-                        help="과목 필터 문구 (기본: 수학)")
+                        help="제안 팝업에서 선택할 과목 문구 (기본: 수학). "
+                             "과목 필터는 사이트 설정을 그대로 유지한다")
     parser.add_argument("--profile-dir", type=Path,
                         default=SCRIPT_DIR / ".chrome-profile",
                         help="로그인 세션을 유지할 Chrome 프로필 디렉터리")
@@ -627,37 +619,6 @@ class KimstudyTutoring:
                 continue
         return False
 
-    def _subject_option(self, subject: str) -> Any:
-        candidates = _text_candidates(subject)
-        if subject == self.config.subject:
-            candidates = candidates + SELECTORS["subject_option"]
-        return self.try_wait_for(candidates, timeout=5)
-
-    def _ensure_subject_checked(self, subject: str) -> None:
-        element = self._subject_option(subject)
-        if element is None:
-            self._save_diagnostics(f"과목 '{subject}'")
-            raise SelectorNotFoundError(
-                f"과목 '{subject}' 선택지를 찾지 못했습니다."
-            )
-        if self._element_checked(element):
-            self.logger.info("과목 '%s' 이미 체크되어 있어 클릭하지 않습니다.",
-                             subject)
-            return
-        self.click_element(element)
-        self.logger.info("과목 '%s' 체크했습니다.", subject)
-
-    def _ensure_subject_unchecked(self, subject: str) -> None:
-        element = self._subject_option(subject)
-        if element is None:
-            self.logger.info("과목 '%s' 선택지가 없어 건너뜁니다.", subject)
-            return
-        if self._element_checked(element):
-            self.click_element(element)
-            self.logger.info("과목 '%s' 체크를 해제했습니다.", subject)
-        else:
-            self.logger.info("과목 '%s' 체크되어 있지 않습니다.", subject)
-
     def apply_search_filters(self) -> None:
         self.click("과외 학생 찾기 메뉴", SELECTORS["student_list_menu"])
         time.sleep(1)
@@ -674,16 +635,8 @@ class KimstudyTutoring:
             self.click_optional("과외방식 선택 완료",
                                 SELECTORS["select_finish"], timeout=2)
 
-            self._click_filter_section("과목", SELECTORS["subject_section"])
-            # 수학만 진행한다. 이미 체크돼 있으면 클릭하면 해제되므로
-            # 상태를 보고 클릭하고, 과학은 체크돼 있으면 해제한다.
-            self._ensure_subject_checked(self.config.subject)
-            for excluded in EXCLUDE_SUBJECTS:
-                if excluded != self.config.subject:
-                    self._ensure_subject_unchecked(excluded)
-            # 과목 팝업 하단 버튼은 '초기화'와 '선택 완료'.
-            self.click("과목 선택 완료", SELECTORS["select_finish"])
-            time.sleep(1)
+            # 과목 필터는 사이트가 최신 설정을 유지하므로 건드리지 않는다.
+            # (수학만 체크된 상태는 사이트에서 직접 맞춰 둔다.)
         self._apply_recent_sort()
         self.list_url = self.driver.current_url
 
@@ -1003,7 +956,7 @@ class KimstudyTutoring:
     def check_site(self) -> bool:
         """로그인·전송 없이 현재 사이트 공개 흐름만 점검한다.
 
-        홈페이지 → 과외 학생 찾기 → 과외방식/과목 필터 → 정렬 →
+        홈페이지 → 과외 학생 찾기 → 과외방식 필터 → 정렬 →
         학생 카드 → 첫 카드 상세에서 '과외 제안하기' 버튼 존재까지
         확인하고, 제안 버튼은 누르지 않는다."""
         steps: list[tuple[str, bool, str]] = []
@@ -1026,7 +979,7 @@ class KimstudyTutoring:
             record("필터·정렬 적용", False, str(error))
             return False
         record("필터·정렬 적용 "
-               f"({self.config.method} / {self.config.subject} / 최근 접속 순)",
+               f"({self.config.method} / 최근 접속 순, 과목 필터는 사이트 설정 유지)",
                True, self.driver.current_url)
 
         try:
