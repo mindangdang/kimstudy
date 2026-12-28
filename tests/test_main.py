@@ -59,6 +59,10 @@ class ParseArgsTest(unittest.TestCase):
         self.assertFalse(config.infinite)
         self.assertEqual(config.subject, "수학")
 
+    def test_background_is_headless(self):
+        self.assertTrue(main.parse_args(["--background"]).headless)
+        self.assertFalse(main.parse_args([]).headless)
+
     def test_check_site_is_parsed(self):
         self.assertTrue(main.parse_args(["--check-site"]).check_site)
         self.assertFalse(main.parse_args([]).check_site)

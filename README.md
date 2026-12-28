@@ -41,7 +41,7 @@ Enter를 누르면 됩니다. 전화번호와 인증번호는 코드가 다루�
 흐름이 확인되면 건수를 늘립니다.
 
 ```bash
-python main.py --max-sends 20 --delay-seconds 10
+python main.py --max-sends 20 --delay-seconds 3
 ```
 
 무한 반복하려면 `--infinite`를 붙입니다. 건수·페이지 제한 없이
@@ -50,7 +50,7 @@ python main.py --max-sends 20 --delay-seconds 10
 시작하며, 중단하려면 `Ctrl+C`를 누르세요.
 
 ```bash
-python main.py --infinite --delay-seconds 10
+python main.py --infinite --background --delay-seconds 3
 ```
 
 ## 옵션
@@ -59,7 +59,7 @@ python main.py --infinite --delay-seconds 10
 | --- | --- | --- |
 | `--max-sends` | 20 | 이번 실행에서 보낼 최대 건수 (0 = 무제한) |
 | `--max-pages` | 20 | 한 바퀴에서 탐색할 최대 페이지 수 (0 = 무제한) |
-| `--delay-seconds` | 10 | 전송 사이 대기 시간(초) |
+| `--delay-seconds` | 3 | 전송 사이 대기 시간(초) |
 | `--subject` | 수학 | 제안 팝업에서 선택할 과목 문구 |
 | `--dry-run` | 꺼짐 | 전송 버튼 직전에서 멈춤 (실제로 보내지 않음) |
 | `--check-site` | 꺼짐 | 로그인·전송 없이 공개 흐름만 점검 |
@@ -69,6 +69,7 @@ python main.py --infinite --delay-seconds 10
 | `--infinite` | 꺼짐 | 무한 반복 (건수·페이지 제한 없음) |
 | `--cycle-delay-seconds` | 60 | 무한 반복에서 한 바퀴 뒤 쉬는 시간(초) |
 | `--headless` | 꺼짐 | 창 없이 실행 (로그인 세션이 이미 있을 때만) |
+| `--background` | 꺼짐 | 창 없이 백그라운드 실행, 다른 화면을 뺏지 않음 (로그인 세션 필요) |
 | `--yes` | 꺼짐 | 실제 전송 확인 프롬프트 건너뜀 |
 | `--profile-dir` | `.chrome-profile` | 로그인 세션 프로필 위치 |
 

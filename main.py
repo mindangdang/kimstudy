@@ -87,12 +87,14 @@ SELECTORS: dict[str, list[Selector]] = {
     "login_button": _text_candidates("로그인/회원가입", "로그인"),
     "next_page": [
         ("css", "button[aria-label*='다음'], a[aria-label*='다음']"),
-        *_text_candidates("다음"),
+        *_text_candidates("다음 페이지", "다음", "›", ">"),
+        ("css", "[class*='pagination'] button:last-of-type, "
+                "[class*='Pagination'] button:last-of-type"),
         ("xpath", '//*[@id="__next"]/div/div/div[2]/div[2]/div[3]/div/div[2]/div/div[2]/div[2]/div[2]/img[2]'),
     ],
     "request_tutoring": [
         ("xpath", '//span[text()="과외 제안하기"]'),
-        *_text_candidates("과외 제안하기", "제안하기"),
+        *_text_candidates("과외 제안하기", "제안하기", "과외 제안", "제안 보내기"),
     ],
     "detail_next": [
         *_text_candidates("다음", "완료"),
@@ -106,7 +108,8 @@ SELECTORS: dict[str, list[Selector]] = {
         "그대로 불러오기",
     ),
     "find_application": [
-        *_text_candidates("내 지원서", "저장된 지원서", "지원서 불러오기", "지원서 찾기", "지원서"),
+        *_text_candidates("내 지원서", "저장된 지원서", "지원서 불러오기", "지원서 찾기",
+                          "내 제안서", "저장된 제안서", "제안서 불러오기", "불러오기", "지원서"),
         ("xpath", '//*[@id="__next"]/div/div/div[2]/div[2]/div[3]/div/div[2]/div/div[2]/div[3]/div[1]/button'),
     ],
     "application_bookmark": [
@@ -116,15 +119,16 @@ SELECTORS: dict[str, list[Selector]] = {
         ("xpath", '//*[@id="__next"]/div/div/div[2]/div[2]/div[3]/div/div[2]/div[2]/div/div[2]/div/div[2]/div/div/div[1]/div'),
     ],
     "send_button": [
-        *_text_candidates("제안 보내기", "보내기", "전송하기", "전송"),
+        *_text_candidates("제안 보내기", "제안서 보내기", "지원서 보내기", "보내기",
+                          "전송하기", "전송", "제안하기"),
         ("xpath", '//*[@id="__next"]/div/div/div[2]/div[2]/div[3]/div/div[2]/div/div[2]/div[1]/div[2]/button[2]'),
     ],
     "okay_button": [
-        *_text_candidates("확인"),
+        *_text_candidates("확인", "완료", "닫기"),
         ("xpath", '//*[@id="__next"]/div/div/div[2]/div[2]/div[3]/div/div[2]/div[2]/div/div/div[2]/button'),
     ],
     "back_to_list": [
-        *_text_candidates("목록으로", "목록"),
+        *_text_candidates("목록으로 돌아가기", "학생 목록", "목록으로", "목록"),
         ("xpath", '//*[@id="__next"]/div/div/div[2]/div[2]/div[2]/div/div/div/button[1]'),
     ],
 }
@@ -138,7 +142,9 @@ CARD_SELECTORS: list[Selector] = [
     ("css", "[data-testid*='tutee'], [data-testid*='student']"),
 ]
 
-DETAIL_SUBJECT_CSS = ".detail-category-button"
+DETAIL_SUBJECT_CSS = (".detail-category-button, "
+                      "[class*='category-button'], "
+                      "[class*='subject-chip'], [class*='subject-button']")
 
 
 class SelectorNotFoundError(RuntimeError):
@@ -158,8 +164,8 @@ class UncertainSendError(RuntimeError):
 class Config:
     max_sends: int = 20
     max_pages: int = 20
-    delay_seconds: float = 10.0
-    timeout_seconds: float = 30.0
+    delay_seconds: float = 3.0
+    timeout_seconds: float = 15.0
     subject: str = "수학"
     profile_dir: Path = SCRIPT_DIR / ".chrome-profile"
     log_dir: Path = SCRIPT_DIR / "logs"
@@ -280,14 +286,17 @@ def parse_args(argv: Sequence[str] | None = None) -> Config:
     parser.add_argument("--cycle-delay-seconds", type=_non_negative_float,
                         default=60.0,
                         help="무한 반복에서 한 바퀴를 마친 뒤 쉬는 시간(초) (기본 60)")
-    parser.add_argument("--delay-seconds", type=_non_negative_float, default=10.0,
-                        help="전송 사이 대기 시간(초) (기본 10)")
+    parser.add_argument("--delay-seconds", type=_non_negative_float, default=3.0,
+                        help="전송 사이 대기 시간(초) (기본 3)")
     parser.add_argument("--subject", default="수학",
                         help="제안 팝업에서 선택할 과목 문구 (기본: 수학). "
                              "필터는 사이트 설정을 그대로 유지한다")
     parser.add_argument("--profile-dir", type=Path,
                         default=SCRIPT_DIR / ".chrome-profile",
                         help="로그인 세션을 유지할 Chrome 프로필 디렉터리")
+    parser.add_argument("--background", action="store_true",
+                        help="창 없이 백그라운드 실행 (다른 화면을 뺏지 않음, "
+                             "로그인 세션이 이미 있을 때만)")
     parser.add_argument("--headless", action="store_true",
                         help="브라우저 창 없이 실행 (로그인 세션이 이미 있을 때만)")
     parser.add_argument("--dry-run", action="store_true",
@@ -312,7 +321,7 @@ def parse_args(argv: Sequence[str] | None = None) -> Config:
         delay_seconds=args.delay_seconds,
         subject=args.subject,
         profile_dir=args.profile_dir,
-        headless=args.headless,
+        headless=args.headless or args.background,
         dry_run=args.dry_run,
         check_site=args.check_site,
         chrome_binary=args.chrome_binary,
@@ -466,7 +475,7 @@ class KimstudyTutoring:
             )
         except self._exceptions.WebDriverException:
             pass
-        time.sleep(0.3)
+        time.sleep(0.1)
         try:
             element.click()
         except (self._exceptions.ElementClickInterceptedException,
@@ -600,6 +609,7 @@ class KimstudyTutoring:
         일정 수 이상 모일 때까지 폴링한다."""
         deadline = time.monotonic() + self.config.timeout_seconds
         best: list[Any] = []
+        last_growth = time.monotonic()
         while True:
             for kind, value in CARD_SELECTORS:
                 try:
@@ -623,8 +633,13 @@ class KimstudyTutoring:
                         student_cards.append(element)
                 if len(student_cards) > len(best):
                     best = student_cards
+                    last_growth = time.monotonic()
                 if len(student_cards) >= 10:
                     return student_cards
+            # 카드가 10개 미만인 페이지에서도 개수가 안정되면 바로 쓴다.
+            # (예전에는 상한 시간까지 기다려서 매번 수십 초씩 늦었다.)
+            if best and time.monotonic() - last_growth >= 1.2:
+                return best
             if time.monotonic() >= deadline:
                 if best:
                     return best
@@ -654,10 +669,12 @@ class KimstudyTutoring:
         fingerprints = [self._card_info(card)[0] for card in cards]
         return hashlib.sha256(",".join(fingerprints).encode()).hexdigest()
 
-    def go_to_next_page(self, current_signature: str) -> bool:
-        element = self.try_wait_for(SELECTORS["next_page"], timeout=3)
+    def go_to_next_page(self, current_signature: str,
+                        current_page: int = 1) -> bool:
+        element = self.try_wait_for(SELECTORS["next_page"], timeout=2)
         if element is None:
-            return False
+            return self._go_to_page_by_url(current_signature,
+                                           current_page + 1)
         try:
             disabled = (
                 element.get_attribute("disabled") is not None
@@ -669,9 +686,16 @@ class KimstudyTutoring:
         if disabled:
             return False
         self.click_element(element)
-        deadline = time.monotonic() + 10
+        if self._wait_list_changed(current_signature):
+            return True
+        # 버튼을 눌러도 안 바뀌면 URL의 page 파라미터로 직접 이동한다.
+        return self._go_to_page_by_url(current_signature, current_page + 1)
+
+    def _wait_list_changed(self, current_signature: str,
+                           timeout: float = 8.0) -> bool:
+        deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
-            time.sleep(0.5)
+            time.sleep(0.4)
             try:
                 cards = self.find_cards()
             except SelectorNotFoundError:
@@ -679,7 +703,25 @@ class KimstudyTutoring:
             if self._page_signature(cards) != current_signature:
                 self.list_url = self.driver.current_url
                 return True
-        self.logger.info("다음 페이지로 넘어가도 목록이 바뀌지 않아 종료합니다.")
+        return False
+
+    def _go_to_page_by_url(self, current_signature: str,
+                           page_number: int) -> bool:
+        base = self.list_url or self.driver.current_url or ""
+        if "page=" in base:
+            url = re.sub(r"([?&]page=)\d+", rf"\g<1>{page_number}", base)
+        else:
+            separator = "&" if "?" in base else "?"
+            url = f"{base}{separator}page={page_number}"
+        self.logger.info("다음 페이지로 직접 이동합니다: page=%d", page_number)
+        try:
+            self.driver.get(url)
+        except self._exceptions.WebDriverException:
+            return False
+        time.sleep(0.5)
+        if self._wait_list_changed(current_signature):
+            return True
+        self.logger.info("다음 페이지로 넘어가도 목록이 바뀌지 않습니다.")
         return False
 
     def recover_to_list(self) -> None:
@@ -720,20 +762,40 @@ class KimstudyTutoring:
         if not self._try_recent_application():
             self.click("지원서 찾기", SELECTORS["find_application"])
             self.click_optional("지원서 북마크",
-                                SELECTORS["application_bookmark"])
+                                SELECTORS["application_bookmark"], timeout=1.5)
             self.click("저장된 지원서", SELECTORS["application_item"])
 
         if self.config.dry_run:
             self.logger.info("[dry-run] 전송 버튼 직전에서 멈춥니다.")
             return
 
+        if self._proposal_text_length() == 0 and self.try_wait_for(
+            [("css", "textarea")], timeout=1
+        ) is not None:
+            self._save_diagnostics("제안서 본문 비어 있음")
+            raise SelectorNotFoundError(
+                "제안서 본문이 비어 있어 보내지 않았습니다. "
+                "'그대로 불러오기'가 본문을 채우는지 확인하세요."
+            )
         self.click("전송 버튼", SELECTORS["send_button"])
-        try:
-            self.click("전송 확인", SELECTORS["okay_button"], timeout=15)
-        except SelectorNotFoundError as error:
-            raise UncertainSendError(
-                "전송 버튼은 눌렀지만 완료 확인 버튼을 찾지 못했습니다."
-            ) from error
+        self._confirm_sent()
+
+    def _confirm_sent(self) -> None:
+        """전송 완료를 확인한다. 확인 모달이 있으면 누르고, 모달 없이
+        목록 등으로 이동했으면 그것으로 완료로 본다."""
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            okay = self.try_wait_for(SELECTORS["okay_button"], timeout=1)
+            if okay is not None:
+                self.click_element(okay)
+                return
+            if self.try_wait_for(SELECTORS["send_button"], timeout=0.5) is None:
+                self.logger.info("전송 후 화면이 바뀌어 완료로 판단합니다.")
+                return
+            time.sleep(0.3)
+        raise UncertainSendError(
+            "전송 버튼은 눌렀지만 완료 확인을 하지 못했습니다."
+        )
 
     def _try_recent_application(self) -> bool:
         """'최근 보낸 제안서 그대로 불러오기' 옵션이 있으면 우선 선택한다.
@@ -742,19 +804,36 @@ class KimstudyTutoring:
         옵션이 없거나 전송 버튼이 안 보이면 기존 저장된 지원서
         불러오기 흐름으로 넘어간다."""
         element = self.try_wait_for(SELECTORS["recent_application"],
-                                    timeout=3)
+                                    timeout=1.5)
         if element is None:
             return False
         self.click_element(element)
-        time.sleep(0.5)
-        if self.try_wait_for(SELECTORS["send_button"], timeout=3) is not None:
-            self.logger.info("최근 보낸 제안서를 그대로 불러왔습니다.")
-            return True
+        # 폼 본문(textarea)이 실제로 채워졌는지 확인한다. 비어 있으면
+        # '보내기'를 눌러도 검증에 걸려 전송되지 않는다.
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline:
+            if self._proposal_text_length() > 0:
+                self.logger.info("최근 보낸 제안서를 그대로 불러왔습니다.")
+                return True
+            time.sleep(0.3)
         self.logger.info(
-            "최근 제안서 옵션을 눌렀지만 전송 화면이 아니어서 "
+            "최근 제안서를 눌렀지만 본문이 비어 있어 "
             "저장된 지원서 흐름으로 진행합니다."
         )
         return False
+
+    def _proposal_text_length(self) -> int:
+        try:
+            areas = self.driver.find_elements(self._by["css"], "textarea")
+        except self._exceptions.WebDriverException:
+            return 0
+        lengths = []
+        for area in areas:
+            try:
+                lengths.append(len(area.get_attribute("value") or ""))
+            except self._exceptions.WebDriverException:
+                continue
+        return max(lengths, default=0)
 
     def _reject_safe_payment_request(self) -> None:
         """상세 화면에 안전결제 요청/동의 문구가 있으면 이 학생을 건너뛴다.
@@ -808,15 +887,15 @@ class KimstudyTutoring:
                 self.click_element(buttons[index])
             except self._exceptions.WebDriverException as error:
                 self.logger.warning("상세 과목 %d번 선택 실패: %s", index, error)
-        self.click_optional("상세 과목 완료", SELECTORS["detail_next"])
-        time.sleep(0.5)
+        self.click_optional("상세 과목 완료", SELECTORS["detail_next"], timeout=2)
+        time.sleep(0.3)
 
     def _return_to_list(self) -> None:
         if not self.click_optional("목록으로 돌아가기",
-                                   SELECTORS["back_to_list"]):
+                                   SELECTORS["back_to_list"], timeout=2):
             self.recover_to_list()
         else:
-            time.sleep(1)
+            time.sleep(0.5)
 
     # -- 본 루프 ------------------------------------------------------
 
@@ -848,7 +927,7 @@ class KimstudyTutoring:
                 self.logger.info(
                     "%d페이지에 새로 제안할 학생이 없습니다.", page
                 )
-                if self.go_to_next_page(signature):
+                if self.go_to_next_page(signature, page):
                     page += 1
                     continue
                 if not (unlimited_sends or unlimited_pages):
@@ -871,7 +950,7 @@ class KimstudyTutoring:
             self.attempted_fingerprints.add(fingerprint)
             try:
                 self.click_element(card)
-                time.sleep(1)
+                time.sleep(0.5)
                 self.send_proposal()
             except SkipStudentError as error:
                 self.logger.info("학생 건너뜀: %s", error)
